@@ -84,10 +84,10 @@ from task_inference.tasks.vision.image_classification import (
     ImageClassificationOutput,
 )
 
-inp = ImageClassificationInput(image=image_bytes, top_k=3)
+inp = ImageClassificationInput(images=[image_bytes], top_k=3)
 resp = task(inp.to_inference_request())
 result = ImageClassificationOutput.from_inference_response(resp)
-for r in result.results:
+for r in result.results[0]:
     print(r.label, r.score)
 ```
 
@@ -118,14 +118,14 @@ from task_inference.tasks.vision.image_classification import (
 task = TransformersImageClassificationTask(model_name="google/vit-base-patch16-224")
 
 # Call via OIP v2 round-trip
-inp = ImageClassificationInput(image=image_bytes, top_k=3)
+inp = ImageClassificationInput(images=[image_bytes], top_k=3)
 resp = task(inp.to_inference_request())
 result = ImageClassificationOutput.from_inference_response(resp)
-for r in result.results:
+for r in result.results[0]:
     print(r.label, r.score)
 
 # Convenience wrapper - build input from keyword arguments, returns InferenceResponse
-resp = task.run(image=image_bytes, top_k=3)
+resp = task.run(images=[image_bytes], top_k=3)
 result = ImageClassificationOutput.from_inference_response(resp)
 ```
 
@@ -141,7 +141,7 @@ from task_inference.tasks.vision.image_classification import (
 )
 
 # --- Client side ---
-inputs  = ImageClassificationInput(image=image_bytes, top_k=3)
+inputs  = ImageClassificationInput(images=[image_bytes], top_k=3)
 request = inputs.to_inference_request()   # → InferenceRequest (send over HTTP)
 
 # --- Server side ---
@@ -149,7 +149,7 @@ response = task(request)                  # returns InferenceResponse directly
 
 # --- Client side (parse response) ---
 output = ImageClassificationOutput.from_inference_response(response)
-for r in output.results:
+for r in output.results[0]:
     print(r.label, r.score)
 ```
 
