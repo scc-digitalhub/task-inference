@@ -135,11 +135,18 @@ The input/output models handle all serialisation, so you can integrate with any
 OIP v2-compatible server without touching the task implementation:
 
 ```python
+from task_inference import create_task
 from task_inference.tasks.vision.image_classification import (
     ImageClassificationInput,
     ImageClassificationOutput,
 )
 
+task = create_task(
+    backend="transformers",
+    task_name="image-classification",
+    model_name="google/vit-base-patch16-224",
+    model_params={"device": "cpu"},
+)
 # --- Client side ---
 inputs  = ImageClassificationInput(images=[image_bytes], top_k=3)
 request = inputs.to_inference_request()   # → InferenceRequest (send over HTTP)
