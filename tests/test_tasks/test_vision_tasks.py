@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from task_inference.protocol.v2 import Datatype
+from task_inference.utils import bytes_to_pil
 from task_inference.tasks.vision.depth_estimation import (
     DepthEstimationInput,
     DepthEstimationOutput,
@@ -188,7 +189,7 @@ def test_image_classification_build_request(sample_image_bytes):
     assert req.inputs[0].datatype == Datatype.BYTES
     # encode_image returns raw bytes; data contains the original bytes directly
     assert req.inputs[0].data[0] == sample_image_bytes
-    assert req.parameters == {"top_k": 3}
+    assert req.parameters == {"top_k": 3, "return_original_images": False}
 
 
 def test_image_classification_full_pipeline(sample_image_bytes):
@@ -201,6 +202,27 @@ def test_image_classification_full_pipeline(sample_image_bytes):
     assert abs(result.results[0][0].score - 0.9) < 1e-6
 
 
+def test_image_classification_pipeline_includes_original_image_output(sample_image_bytes):
+    task = _StubClassificationTask()
+    resp = task(
+        ImageClassificationInput(
+            images=[sample_image_bytes],
+            return_original_images=True,
+        ).to_inference_request()
+    )
+    original_tensor = resp.get_output("original_image")
+    assert original_tensor.shape == [1]
+    assert original_tensor.data == [sample_image_bytes]
+
+
+def test_image_classification_pipeline_omits_original_image_by_default(sample_image_bytes):
+    task = _StubClassificationTask()
+    resp = task(ImageClassificationInput(images=[sample_image_bytes]).to_inference_request())
+
+    with pytest.raises(KeyError):
+        resp.get_output("original_image")
+
+
 def test_image_classification_run_helper(sample_image_bytes):
     task = _StubClassificationTask()
     resp = task.run(images=[sample_image_bytes], top_k=2)
@@ -211,7 +233,11 @@ def test_image_classification_run_helper(sample_image_bytes):
 
 def test_object_detection_build_request(sample_image_bytes):
     req = ObjectDetectionInput(images=[sample_image_bytes], threshold=0.6).to_inference_request()
-    assert req.parameters == {"threshold": 0.6}
+    assert req.parameters == {
+        "threshold": 0.6,
+        "return_cropped_images": False,
+        "return_original_images": False,
+    }
 
 
 def test_object_detection_parse_response(sample_image_bytes):
@@ -224,6 +250,29 @@ def test_object_detection_parse_response(sample_image_bytes):
     assert det.label == "person"
     assert det.box.xmin == 10.0
     assert det.box.ymax == 200.0
+
+
+def test_object_detection_pipeline_includes_cropped_images(sample_image_bytes):
+    task = _StubObjectDetectionTask()
+    resp = task(
+        ObjectDetectionInput(
+            images=[sample_image_bytes],
+            return_cropped_images=True,
+        ).to_inference_request()
+    )
+
+    cropped_tensor = resp.get_output("cropped_image")
+    assert cropped_tensor.shape == [1, 1]
+    crop_img = bytes_to_pil(cropped_tensor.data[0][0])
+    assert crop_img.size == (54, 44)
+
+
+def test_object_detection_pipeline_omits_cropped_images_by_default(sample_image_bytes):
+    task = _StubObjectDetectionTask()
+    resp = task(ObjectDetectionInput(images=[sample_image_bytes]).to_inference_request())
+
+    with pytest.raises(KeyError):
+        resp.get_output("cropped_image")
 
 
 def test_depth_estimation_parse_response(sample_image_bytes):
@@ -715,7 +764,11 @@ def test_zero_shot_object_detection_build_request(sample_image_bytes):
     assert "candidate_labels" in names
     labels_tensor = next(t for t in req.inputs if t.name == "candidate_labels")
     assert labels_tensor.data == ["cat", "dog"]
-    assert req.parameters == {"threshold": 0.2}
+    assert req.parameters == {
+        "threshold": 0.2,
+        "return_cropped_images": False,
+        "return_original_images": False,
+    }
 
 
 def test_zero_shot_object_detection_from_inference_request(sample_image_bytes):
@@ -742,6 +795,35 @@ def test_zero_shot_object_detection_full_pipeline(sample_image_bytes):
     assert det.label == "cat"
     assert det.box.xmin == 10.0
     assert det.box.ymax == 200.0
+
+
+def test_zero_shot_object_detection_pipeline_includes_cropped_images(sample_image_bytes):
+    task = _StubZeroShotObjectDetectionTask()
+    resp = task(
+        ZeroShotObjectDetectionInput(
+            images=[sample_image_bytes],
+            candidate_labels=["cat"],
+            return_cropped_images=True,
+        ).to_inference_request()
+    )
+
+    cropped_tensor = resp.get_output("cropped_image")
+    assert cropped_tensor.shape == [1, 1]
+    crop_img = bytes_to_pil(cropped_tensor.data[0][0])
+    assert crop_img.size == (54, 44)
+
+
+def test_zero_shot_object_detection_pipeline_omits_cropped_images_by_default(sample_image_bytes):
+    task = _StubZeroShotObjectDetectionTask()
+    resp = task(
+        ZeroShotObjectDetectionInput(
+            images=[sample_image_bytes],
+            candidate_labels=["cat"],
+        ).to_inference_request()
+    )
+
+    with pytest.raises(KeyError):
+        resp.get_output("cropped_image")
 
 
 def test_zero_shot_object_detection_to_inference_response(sample_image_bytes):

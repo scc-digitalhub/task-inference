@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ...protocol.v2 import Datatype, InferenceRequest, InferenceResponse, MetadataTensor, ParameterMetadata, RequestInput, ResponseOutput
 from ...utils import decode_image, encode_image
 from ..base import BaseTask
+from .base import OUT_ORIGINAL_IMAGE, PARAM_RETURN_ORIGINAL_IMAGES, VisionTaskOutput
 
 # ---------------------------------------------------------------------------
 # OIP v2 tensor names
@@ -38,6 +39,10 @@ class ImageSegmentationInput(BaseModel):
         None,
         description="Segmentation sub-task: 'panoptic', 'instance', or 'semantic'",
     )
+    return_original_images: bool = Field(
+        False,
+        description="If true, include original input images in the response",
+    )
 
     def to_inference_request(self) -> InferenceRequest:
         """Serialise to an OIP v2 :class:`InferenceRequest`."""
@@ -45,6 +50,7 @@ class ImageSegmentationInput(BaseModel):
             "threshold": self.threshold,
             "mask_threshold": self.mask_threshold,
             "overlap_mask_area_threshold": self.overlap_mask_area_threshold,
+            PARAM_RETURN_ORIGINAL_IMAGES: self.return_original_images,
         }
         if self.subtask is not None:
             params["subtask"] = self.subtask
@@ -71,6 +77,7 @@ class ImageSegmentationInput(BaseModel):
             mask_threshold=float(params.get("mask_threshold", 0.5)),
             overlap_mask_area_threshold=float(params.get("overlap_mask_area_threshold", 0.5)),
             subtask=params.get("subtask"),
+            return_original_images=params.get(PARAM_RETURN_ORIGINAL_IMAGES, False),
         )
 
 
@@ -82,7 +89,7 @@ class SegmentResult(BaseModel):
     mask: bytes = Field(..., description="PNG-encoded binary mask")
 
 
-class ImageSegmentationOutput(BaseModel):
+class ImageSegmentationOutput(VisionTaskOutput):
     """Outputs of an image segmentation request.
 
     ``segments`` is a list of per-image segment lists.
@@ -97,14 +104,13 @@ class ImageSegmentationOutput(BaseModel):
         masks = [[encode_image(s.mask) for s in segs] for segs in self.segments]
         n = len(self.segments)
         m = min(len(segs) for segs in self.segments) if self.segments else 0
-        return InferenceResponse(
-            model_name=model_name,
-            outputs=[
-                ResponseOutput(name=_OUT_LABELS, shape=[n, m], datatype=Datatype.BYTES, data=labels),
-                ResponseOutput(name=_OUT_SCORES, shape=[n, m], datatype=Datatype.FP32, data=scores),
-                ResponseOutput(name=_OUT_MASKS, shape=[n, m], datatype=Datatype.BYTES, data=masks),
-            ],
-        )
+        outputs = [
+            ResponseOutput(name=_OUT_LABELS, shape=[n, m], datatype=Datatype.BYTES, data=labels),
+            ResponseOutput(name=_OUT_SCORES, shape=[n, m], datatype=Datatype.FP32, data=scores),
+            ResponseOutput(name=_OUT_MASKS, shape=[n, m], datatype=Datatype.BYTES, data=masks),
+        ]
+        self._append_original_images_output(outputs)
+        return InferenceResponse(model_name=model_name, outputs=outputs)
 
     @classmethod
     def from_inference_response(cls, response: InferenceResponse) -> "ImageSegmentationOutput":
@@ -112,6 +118,7 @@ class ImageSegmentationOutput(BaseModel):
         labels_per = response.get_output(_OUT_LABELS).data or []
         scores_per = response.get_output(_OUT_SCORES).data or []
         masks_per = response.get_output(_OUT_MASKS).data or []
+        original_images = cls._parse_optional_images_output(response, OUT_ORIGINAL_IMAGE)
         return cls(
             segments=[
                 [
@@ -119,7 +126,8 @@ class ImageSegmentationOutput(BaseModel):
                     for lbl, sc, m in zip(lbls, scs, msks, strict=False)
                 ]
                 for lbls, scs, msks in zip(labels_per, scores_per, masks_per, strict=False)
-            ]
+            ],
+            original_images=original_images,
         )
 
 
@@ -154,10 +162,18 @@ class ImageSegmentationTask(BaseTask[ImageSegmentationInput, ImageSegmentationOu
         MetadataTensor(name="label", datatype=Datatype.BYTES, shape=[-1, -1]),
         MetadataTensor(name="score", datatype=Datatype.FP32, shape=[-1, -1]),
         MetadataTensor(name="mask", datatype=Datatype.BYTES, shape=[-1, -1]),
+        MetadataTensor(name=OUT_ORIGINAL_IMAGE, datatype=Datatype.BYTES, shape=[-1]),
     ]
     METADATA_PARAMETERS = [
         ParameterMetadata(name="threshold", datatype="fp64", required=False, default=0.9, description="Minimum confidence score for a segment to be returned"),
         ParameterMetadata(name="mask_threshold", datatype="fp64", required=False, default=0.5, description="Threshold to binarise predicted mask logits"),
         ParameterMetadata(name="overlap_mask_area_threshold", datatype="fp64", required=False, default=0.5, description="Overlap area threshold used when merging masks"),
         ParameterMetadata(name="subtask", datatype="string", required=False, default=None, description="Segmentation sub-task: 'panoptic', 'instance', or 'semantic'"),
+        ParameterMetadata(
+            name=PARAM_RETURN_ORIGINAL_IMAGES,
+            datatype="bool",
+            required=False,
+            default=False,
+            description="If true, include original input images in the response",
+        ),
     ]

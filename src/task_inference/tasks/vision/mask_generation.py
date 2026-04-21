@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ...protocol.v2 import Datatype, InferenceRequest, InferenceResponse, MetadataTensor, ParameterMetadata, RequestInput, ResponseOutput
 from ...utils import decode_image, encode_image
 from ..base import BaseTask
+from .base import OUT_ORIGINAL_IMAGE, PARAM_RETURN_ORIGINAL_IMAGES, VisionTaskOutput
 
 # ---------------------------------------------------------------------------
 # OIP v2 tensor names
@@ -45,6 +46,10 @@ class MaskGenerationInput(BaseModel):
     crops_n_layers: int = Field(0, ge=0, description="If crops_n_layers>0, mask prediction will be run again on crops of the image. Sets the number of layers to run, where each layer has 2**i_layer number of image crops.")
     crop_overlap_ratio: float = Field(512 / 1500, ge=0.0, le=1.0, description="Sets the degree to which crops overlap. In the first crop layer, crops will overlap by this fraction of the image length. Later layers with more crops scale down this overlap.")
     crop_n_points_downscale_factor: int = Field(1, ge=1, description="The number of points-per-side sampled in layer n is scaled down by crop_n_points_downscale_factor**n.")
+    return_original_images: bool = Field(
+        False,
+        description="If true, include original input images in the response",
+    )
     
     def to_inference_request(self) -> InferenceRequest:
         """Serialise to an OIP v2 :class:`InferenceRequest`."""
@@ -67,6 +72,7 @@ class MaskGenerationInput(BaseModel):
                 "crops_n_layers": self.crops_n_layers,
                 "crop_overlap_ratio": self.crop_overlap_ratio,
                 "crop_n_points_downscale_factor": self.crop_n_points_downscale_factor,
+                PARAM_RETURN_ORIGINAL_IMAGES: self.return_original_images,
             },
         )
 
@@ -85,6 +91,7 @@ class MaskGenerationInput(BaseModel):
             crops_n_layers=int(params.get("crops_n_layers", 0)),
             crop_overlap_ratio=float(params.get("crop_overlap_ratio", 512 / 1500)),
             crop_n_points_downscale_factor=int(params.get("crop_n_points_downscale_factor", 1)),
+            return_original_images=params.get(PARAM_RETURN_ORIGINAL_IMAGES, False),
         )
 
 
@@ -95,7 +102,7 @@ class GeneratedMask(BaseModel):
     score: float = Field(..., description="Predicted IoU / quality score")
 
 
-class MaskGenerationOutput(BaseModel):
+class MaskGenerationOutput(VisionTaskOutput):
     """Outputs of a mask generation request.
 
     ``masks`` is a list of per-image mask lists.
@@ -109,24 +116,25 @@ class MaskGenerationOutput(BaseModel):
         scores_per = [[m.score for m in img_masks] for img_masks in self.masks]
         n = len(self.masks)
         m = min(len(mask_list) for mask_list in masks_per) if masks_per else 0
-        return InferenceResponse(
-            model_name=model_name,
-            outputs=[
-                ResponseOutput(name=_OUT_MASKS, shape=[n, m], datatype=Datatype.BYTES, data=masks_per),
-                ResponseOutput(name=_OUT_SCORES, shape=[n, m], datatype=Datatype.FP32, data=scores_per),
-            ],
-        )
+        outputs = [
+            ResponseOutput(name=_OUT_MASKS, shape=[n, m], datatype=Datatype.BYTES, data=masks_per),
+            ResponseOutput(name=_OUT_SCORES, shape=[n, m], datatype=Datatype.FP32, data=scores_per),
+        ]
+        self._append_original_images_output(outputs)
+        return InferenceResponse(model_name=model_name, outputs=outputs)
 
     @classmethod
     def from_inference_response(cls, response: InferenceResponse) -> "MaskGenerationOutput":
         """Construct from an OIP v2 :class:`InferenceResponse`."""
         masks_per = response.get_output(_OUT_MASKS).data or []
         scores_per = response.get_output(_OUT_SCORES).data or []
+        original_images = cls._parse_optional_images_output(response, OUT_ORIGINAL_IMAGE)
         return cls(
             masks=[
                 [GeneratedMask(mask=decode_image(m), score=sc) for m, sc in zip(img_masks, img_scores, strict=False)]
                 for img_masks, img_scores in zip(masks_per, scores_per, strict=False)
-            ]
+            ],
+            original_images=original_images,
         )
 
 
@@ -159,6 +167,7 @@ class MaskGenerationTask(BaseTask[MaskGenerationInput, MaskGenerationOutput]):
     METADATA_OUTPUTS = [
         MetadataTensor(name="mask", datatype=Datatype.BYTES, shape=[-1, -1]),
         MetadataTensor(name="score", datatype=Datatype.FP32, shape=[-1, -1]),
+        MetadataTensor(name=OUT_ORIGINAL_IMAGE, datatype=Datatype.BYTES, shape=[-1]),
     ]
     METADATA_PARAMETERS = [
         ParameterMetadata(name="mask_threshold", datatype="fp64", required=False, default=0.0, description="Threshold to binarise predicted mask logits"),
@@ -169,4 +178,11 @@ class MaskGenerationTask(BaseTask[MaskGenerationInput, MaskGenerationOutput]):
         ParameterMetadata(name="crops_n_layers", datatype="int64", required=False, default=0, description="Number of crop layers; 0 disables cropped re-inference"),
         ParameterMetadata(name="crop_overlap_ratio", datatype="fp64", required=False, default=round(512 / 1500, 6), description="Fraction of image length by which adjacent crops overlap"),
         ParameterMetadata(name="crop_n_points_downscale_factor", datatype="int64", required=False, default=1, description="Down-scale factor for the number of points sampled per crop layer"),
+        ParameterMetadata(
+            name=PARAM_RETURN_ORIGINAL_IMAGES,
+            datatype="bool",
+            required=False,
+            default=False,
+            description="If true, include original input images in the response",
+        ),
     ]

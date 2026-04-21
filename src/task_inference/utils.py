@@ -52,6 +52,36 @@ def pil_to_bytes(image: Image.Image, fmt: str = "PNG") -> bytes:
     return buf.getvalue()
 
 
+def crop_image(
+    image_bytes: bytes,
+    xmin: float,
+    ymin: float,
+    xmax: float,
+    ymax: float,
+    fmt: str = "PNG",
+) -> bytes:
+    """Crop an image using pixel coordinates and return the cropped bytes.
+
+    Coordinates are clamped to image bounds and normalised to ensure at least
+    a 1x1 crop region.
+    """
+    image = bytes_to_pil(image_bytes)
+    width, height = image.size
+
+    x0 = int(round(min(xmin, xmax)))
+    y0 = int(round(min(ymin, ymax)))
+    x1 = int(round(max(xmin, xmax)))
+    y1 = int(round(max(ymin, ymax)))
+
+    left = max(0, min(width - 1, x0)) if width > 0 else 0
+    top = max(0, min(height - 1, y0)) if height > 0 else 0
+    right = max(left + 1, min(width, x1)) if width > 0 else 0
+    bottom = max(top + 1, min(height, y1)) if height > 0 else 0
+
+    cropped = image.crop((left, top, right, bottom))
+    return pil_to_bytes(cropped, fmt=fmt)
+
+
 # ---------------------------------------------------------------------------
 # Audio helpers
 # ---------------------------------------------------------------------------

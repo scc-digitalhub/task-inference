@@ -42,6 +42,12 @@ python examples/transformers/vision/image_classification.py
 python examples/transformers/vision/image_classification.py path/to/image.jpg
 ```
 
+Optional original-image output example:
+
+```bash
+python examples/transformers/vision/image_classification_original_image.py path/to/image.jpg ./original.png
+```
+
 ---
 
 ### Object Detection
@@ -52,6 +58,12 @@ Detect objects and return labelled bounding boxes.
 
 ```bash
 python examples/transformers/vision/object_detection.py path/to/image.jpg
+```
+
+Optional cropped-image output example:
+
+```bash
+python examples/transformers/vision/object_detection_cropped_images.py path/to/image.jpg ./crops/
 ```
 
 ---

@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from task_inference.protocol.v2 import Datatype, InferenceRequest, InferenceResponse, MetadataTensor, RequestInput, ResponseOutput
+from task_inference.protocol.v2 import Datatype, InferenceRequest, InferenceResponse, MetadataTensor, ParameterMetadata, RequestInput, ResponseOutput
 from task_inference.utils import decode_image, encode_image
 from task_inference.tasks.base import BaseTask
+from .base import OUT_ORIGINAL_IMAGE, PARAM_RETURN_ORIGINAL_IMAGES, VisionTaskOutput
 
 # ---------------------------------------------------------------------------
 # OIP v2 tensor names
@@ -27,6 +28,10 @@ class DepthEstimationInput(BaseModel):
     """Inputs for a depth estimation request."""
 
     images: list[bytes] = Field(..., description="Raw image bytes")
+    return_original_images: bool = Field(
+        False,
+        description="If true, include original input images in the response",
+    )
 
     def to_inference_request(self) -> InferenceRequest:
         """Serialise to an OIP v2 :class:`InferenceRequest`."""
@@ -38,17 +43,22 @@ class DepthEstimationInput(BaseModel):
                     datatype=Datatype.BYTES,
                     data=[encode_image(img) for img in self.images],
                 )
-            ]
+            ],
+            parameters={PARAM_RETURN_ORIGINAL_IMAGES: self.return_original_images},
         )
 
     @classmethod
     def from_inference_request(cls, request: InferenceRequest) -> "DepthEstimationInput":
         """Construct from an OIP v2 :class:`InferenceRequest`."""
         image_b64_list = request.inputs[0].data or []
-        return cls(images=[decode_image(img_b64) for img_b64 in image_b64_list])
+        return_original_images = (request.parameters or {}).get(PARAM_RETURN_ORIGINAL_IMAGES, False)
+        return cls(
+            images=[decode_image(img_b64) for img_b64 in image_b64_list],
+            return_original_images=return_original_images,
+        )
 
 
-class DepthEstimationOutput(BaseModel):
+class DepthEstimationOutput(VisionTaskOutput):
     """Outputs of a depth estimation request.
 
     ``depth`` is a row-major flat list of ``float`` values representing the
@@ -82,6 +92,7 @@ class DepthEstimationOutput(BaseModel):
                     data=[encode_image(img) for img in self.depth],
                 )
             )
+        self._append_original_images_output(outputs)
         return InferenceResponse(model_name=model_name, outputs=outputs)
 
     @classmethod
@@ -90,13 +101,14 @@ class DepthEstimationOutput(BaseModel):
         depth_tensor = response.get_output(_OUT_PREDICTED_DEPTH)
         num, h, w = depth_tensor.shape
         depth_flat = depth_tensor.data or []
+        original_images = cls._parse_optional_images_output(response, OUT_ORIGINAL_IMAGE)
         depth_imgs: list[bytes] | None = None
         try:
             image_tensor = response.get_output(_OUT_DEPTH)
             depth_imgs = [decode_image(image_tensor.data[i]) for i in range(num)]
         except (KeyError, IndexError, TypeError):
             pass
-        return cls(predicted_depth=depth_flat, height=h, width=w, depth=depth_imgs)
+        return cls(predicted_depth=depth_flat, height=h, width=w, depth=depth_imgs, original_images=original_images)
 
 
 # ---------------------------------------------------------------------------
@@ -127,4 +139,14 @@ class DepthEstimationTask(BaseTask[DepthEstimationInput, DepthEstimationOutput])
     METADATA_OUTPUTS = [
         MetadataTensor(name="predicted_depth", datatype=Datatype.FP32, shape=[-1, -1, -1]),
         MetadataTensor(name="depth", datatype=Datatype.BYTES, shape=[-1]),
+        MetadataTensor(name=OUT_ORIGINAL_IMAGE, datatype=Datatype.BYTES, shape=[-1]),
+    ]
+    METADATA_PARAMETERS = [
+        ParameterMetadata(
+            name=PARAM_RETURN_ORIGINAL_IMAGES,
+            datatype="bool",
+            required=False,
+            default=False,
+            description="If true, include original input images in the response",
+        ),
     ]

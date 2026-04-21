@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ...protocol.v2 import Datatype, InferenceRequest, InferenceResponse, MetadataTensor, ParameterMetadata, RequestInput, ResponseOutput
 from ...utils import decode_image, encode_image
 from ..base import BaseTask
+from .base import OUT_ORIGINAL_IMAGE, PARAM_RETURN_ORIGINAL_IMAGES, VisionTaskOutput
 
 # ---------------------------------------------------------------------------
 # OIP v2 tensor names
@@ -29,6 +30,10 @@ class ImageClassificationInput(BaseModel):
 
     images: list[bytes] = Field(..., description="Raw image bytes (PNG / JPEG / ...)")
     top_k: int = Field(5, ge=1, description="Number of top predictions to return")
+    return_original_images: bool = Field(
+        False,
+        description="If true, include original input images in the response",
+    )
 
     def to_inference_request(self) -> InferenceRequest:
         """Serialise to an OIP v2 :class:`InferenceRequest`."""
@@ -41,7 +46,10 @@ class ImageClassificationInput(BaseModel):
                     data=[encode_image(img) for img in self.images],
                 )
             ],
-            parameters={"top_k": self.top_k},
+            parameters={
+                "top_k": self.top_k,
+                PARAM_RETURN_ORIGINAL_IMAGES: self.return_original_images,
+            },
         )
 
     @classmethod
@@ -49,7 +57,8 @@ class ImageClassificationInput(BaseModel):
         """Construct from an OIP v2 :class:`InferenceRequest`."""
         images = [decode_image(b) for b in (request.inputs[0].data or [])]
         top_k = (request.parameters or {}).get("top_k", 5)
-        return cls(images=images, top_k=top_k)
+        return_original_images = (request.parameters or {}).get(PARAM_RETURN_ORIGINAL_IMAGES, False)
+        return cls(images=images, top_k=top_k, return_original_images=return_original_images)
 
 
 class ClassificationResult(BaseModel):
@@ -59,7 +68,7 @@ class ClassificationResult(BaseModel):
     score: float
 
 
-class ImageClassificationOutput(BaseModel):
+class ImageClassificationOutput(VisionTaskOutput):
     """Outputs of an image classification request.
 
     ``results`` is a list of per-image result lists.  Each inner list contains
@@ -74,12 +83,14 @@ class ImageClassificationOutput(BaseModel):
         labels = [[r.label for r in per_img] for per_img in self.results]
         scores = [[r.score for r in per_img] for per_img in self.results]
         n = len(self.results)
+        outputs = [
+            ResponseOutput(name=_OUT_LABELS, shape=[n, len(self.results[0]) if self.results else 0], datatype=Datatype.BYTES, data=labels),
+            ResponseOutput(name=_OUT_SCORES, shape=[n, len(self.results[0]) if self.results else 0], datatype=Datatype.FP32, data=scores),
+        ]
+        self._append_original_images_output(outputs)
         return InferenceResponse(
             model_name=model_name,
-            outputs=[
-                ResponseOutput(name=_OUT_LABELS, shape=[n, len(self.results[0]) if self.results else 0], datatype=Datatype.BYTES, data=labels),
-                ResponseOutput(name=_OUT_SCORES, shape=[n, len(self.results[0]) if self.results else 0], datatype=Datatype.FP32, data=scores),
-            ],
+            outputs=outputs,
         )
 
     @classmethod
@@ -87,6 +98,7 @@ class ImageClassificationOutput(BaseModel):
         """Construct from an OIP v2 :class:`InferenceResponse`."""
         labels_per_image = response.get_output(_OUT_LABELS).data or []
         scores_per_image = response.get_output(_OUT_SCORES).data or []
+        original_images = cls._parse_optional_images_output(response, OUT_ORIGINAL_IMAGE)
         return cls(
             results=[
                 [
@@ -94,7 +106,8 @@ class ImageClassificationOutput(BaseModel):
                     for lbl, sc in zip(lbls, scs, strict=False)
                 ]
                 for lbls, scs in zip(labels_per_image, scores_per_image, strict=False)
-            ]
+            ],
+            original_images=original_images,
         )
 
 
@@ -127,7 +140,15 @@ class ImageClassificationTask(BaseTask[ImageClassificationInput, ImageClassifica
     METADATA_OUTPUTS = [
         MetadataTensor(name="label", datatype=Datatype.BYTES, shape=[-1, -1]),
         MetadataTensor(name="score", datatype=Datatype.FP32, shape=[-1, -1]),
+        MetadataTensor(name=OUT_ORIGINAL_IMAGE, datatype=Datatype.BYTES, shape=[-1]),
     ]
     METADATA_PARAMETERS = [
         ParameterMetadata(name="top_k", datatype="int64", required=False, default=5, description="Number of top predictions to return per image"),
+        ParameterMetadata(
+            name=PARAM_RETURN_ORIGINAL_IMAGES,
+            datatype="bool",
+            required=False,
+            default=False,
+            description="If true, include original input images in the response",
+        ),
     ]
