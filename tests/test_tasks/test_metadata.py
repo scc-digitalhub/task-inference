@@ -332,7 +332,8 @@ def test_asr_metadata_parameters():
 def test_depth_estimation_metadata_no_parameters():
     meta = _Depth().get_metadata()
     assert meta.name == "depth-estimation"
-    assert meta.parameters is None
+    assert meta.parameters is not None
+    assert any(p.name == "return_original_images" for p in meta.parameters)
 
 
 def test_depth_estimation_metadata_outputs():
@@ -349,7 +350,8 @@ def test_depth_estimation_metadata_outputs():
 def test_zero_shot_image_classification_metadata_no_parameters():
     meta = _ZSIC().get_metadata()
     assert meta.name == "zero-shot-image-classification"
-    assert meta.parameters is None
+    assert meta.parameters is not None
+    assert any(p.name == "return_original_images" for p in meta.parameters)
 
 
 def test_zero_shot_image_classification_metadata_inputs():

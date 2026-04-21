@@ -4,6 +4,8 @@
 
 """task_inference.tasks.vision - vision task definitions."""
 
+from .base import VisionTaskOutput
+
 from .depth_estimation import (
     DepthEstimationInput,
     DepthEstimationOutput,
@@ -60,6 +62,8 @@ from .zero_shot_object_detection import (
 )
 
 __all__ = [
+    # base
+    "VisionTaskOutput",
     # depth estimation
     "DepthEstimationInput",
     "DepthEstimationOutput",

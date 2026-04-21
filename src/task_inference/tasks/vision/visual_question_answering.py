@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ...protocol.v2 import Datatype, InferenceRequest, InferenceResponse, MetadataTensor, ParameterMetadata, RequestInput, ResponseOutput
 from ...utils import decode_image, encode_image
 from ..base import BaseTask
+from .base import OUT_ORIGINAL_IMAGE, PARAM_RETURN_ORIGINAL_IMAGES, VisionTaskOutput
 
 # ---------------------------------------------------------------------------
 # OIP v2 tensor names
@@ -31,6 +32,10 @@ class VQAInput(BaseModel):
     images: list[bytes] = Field(..., description="Raw image bytes")
     question: str = Field(..., description="Natural language question about the images")
     top_k: int = Field(1, ge=1, description="Number of candidate answers to return")
+    return_original_images: bool = Field(
+        False,
+        description="If true, include original input images in the response",
+    )
 
     def to_inference_request(self) -> InferenceRequest:
         """Serialise to an OIP v2 :class:`InferenceRequest`."""
@@ -49,7 +54,10 @@ class VQAInput(BaseModel):
                     data=[self.question],
                 ),
             ],
-            parameters={"top_k": self.top_k},
+            parameters={
+                "top_k": self.top_k,
+                PARAM_RETURN_ORIGINAL_IMAGES: self.return_original_images,
+            },
         )
 
     @classmethod
@@ -58,7 +66,13 @@ class VQAInput(BaseModel):
         images = [decode_image(b) for b in (next(t for t in request.inputs if t.name == _IN_IMAGE).data or [])]
         question = (next(t for t in request.inputs if t.name == _IN_QUESTION).data or [""])[0]
         top_k = (request.parameters or {}).get("top_k", 1)
-        return cls(images=images, question=question, top_k=top_k)
+        return_original_images = (request.parameters or {}).get(PARAM_RETURN_ORIGINAL_IMAGES, False)
+        return cls(
+            images=images,
+            question=question,
+            top_k=top_k,
+            return_original_images=return_original_images,
+        )
 
 
 class VQAAnswer(BaseModel):
@@ -68,7 +82,7 @@ class VQAAnswer(BaseModel):
     score: float
 
 
-class VQAOutput(BaseModel):
+class VQAOutput(VisionTaskOutput):
     """Outputs of a VQA request.
 
     ``answers`` is a list of per-image answer lists.
@@ -82,24 +96,25 @@ class VQAOutput(BaseModel):
         scores_per = [[a.score for a in img_answers] for img_answers in self.answers]
         k = len(self.answers)
         m = min(len(img_answers) for img_answers in self.answers) if self.answers else 0
-        return InferenceResponse(
-            model_name=model_name,
-            outputs=[
-                ResponseOutput(name=_OUT_ANSWERS, shape=[k, m], datatype=Datatype.BYTES, data=answers_per),
-                ResponseOutput(name=_OUT_SCORES, shape=[k, m], datatype=Datatype.FP32, data=scores_per),
-            ],
-        )
+        outputs = [
+            ResponseOutput(name=_OUT_ANSWERS, shape=[k, m], datatype=Datatype.BYTES, data=answers_per),
+            ResponseOutput(name=_OUT_SCORES, shape=[k, m], datatype=Datatype.FP32, data=scores_per),
+        ]
+        self._append_original_images_output(outputs)
+        return InferenceResponse(model_name=model_name, outputs=outputs)
 
     @classmethod
     def from_inference_response(cls, response: InferenceResponse) -> "VQAOutput":
         """Construct from an OIP v2 :class:`InferenceResponse`."""
         answers_per = response.get_output(_OUT_ANSWERS).data or []
         scores_per = response.get_output(_OUT_SCORES).data or []
+        original_images = cls._parse_optional_images_output(response, OUT_ORIGINAL_IMAGE)
         return cls(
             answers=[
                 [VQAAnswer(answer=a, score=sc) for a, sc in zip(img_answers, img_scores, strict=False)]
                 for img_answers, img_scores in zip(answers_per, scores_per, strict=False)
-            ]
+            ],
+            original_images=original_images,
         )
 
 
@@ -134,7 +149,15 @@ class VQATask(BaseTask[VQAInput, VQAOutput]):
     METADATA_OUTPUTS = [
         MetadataTensor(name="answer", datatype=Datatype.BYTES, shape=[-1, -1]),
         MetadataTensor(name="score", datatype=Datatype.FP32, shape=[-1, -1]),
+        MetadataTensor(name=OUT_ORIGINAL_IMAGE, datatype=Datatype.BYTES, shape=[-1]),
     ]
     METADATA_PARAMETERS = [
         ParameterMetadata(name="top_k", datatype="int64", required=False, default=1, description="Number of top candidate answers to return per image"),
+        ParameterMetadata(
+            name=PARAM_RETURN_ORIGINAL_IMAGES,
+            datatype="bool",
+            required=False,
+            default=False,
+            description="If true, include original input images in the response",
+        ),
     ]

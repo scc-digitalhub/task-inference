@@ -12,6 +12,7 @@ from PIL import Image
 
 from task_inference.utils import (
     bytes_to_pil,
+    crop_image,
     decode_audio,
     decode_image,
     encode_audio,
@@ -89,6 +90,18 @@ def test_pil_to_bytes_jpeg(sample_image_bytes):
     raw = pil_to_bytes(img, fmt="JPEG")
     assert isinstance(raw, bytes)
     assert bytes_to_pil(raw).size == img.size
+
+
+def test_crop_image_basic(sample_image_bytes):
+    cropped = crop_image(sample_image_bytes, xmin=10, ymin=12, xmax=30, ymax=40)
+    img = bytes_to_pil(cropped)
+    assert img.size == (20, 28)
+
+
+def test_crop_image_clamps_bounds(sample_image_bytes):
+    cropped = crop_image(sample_image_bytes, xmin=-50, ymin=-20, xmax=1000, ymax=1000)
+    img = bytes_to_pil(cropped)
+    assert img.size == (64, 64)
 
 
 # ---------------------------------------------------------------------------

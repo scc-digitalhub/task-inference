@@ -91,6 +91,30 @@ class BaseTask(ABC, Generic[InputT, OutputT]):
         """Run the OIP v2 round-trip: deserialise request, run :meth:`process`, serialise response."""
         inputs: InputT = self.INPUT_SCHEMA.from_inference_request(request)
         output: OutputT = self.process(inputs)
+
+        # Vision task outputs can optionally echo original input images.
+        include_original_images = False
+        if hasattr(inputs, "return_original_images"):
+            include_original_images = bool(getattr(inputs, "return_original_images"))
+        if hasattr(output, "include_original_images"):
+            setattr(output, "include_original_images", include_original_images)
+
+        # Detection tasks can optionally include cropped object images.
+        # Keep this opt-in by propagating the request flag to output serialisation.
+        include_cropped_images = False
+        if hasattr(inputs, "return_cropped_images") and hasattr(output, "include_cropped_images"):
+            include_cropped_images = bool(getattr(inputs, "return_cropped_images"))
+            setattr(output, "include_cropped_images", include_cropped_images)
+
+        # Populate source images only when needed for downstream serialisation.
+        input_images = getattr(inputs, "images", None)
+        if input_images is not None and hasattr(output, "original_images"):
+            output_needs_images = include_original_images
+            if include_cropped_images and getattr(output, "cropped_images", None) is None:
+                output_needs_images = True
+            if output_needs_images and getattr(output, "original_images", None) is None:
+                setattr(output, "original_images", input_images)
+
         return output.to_inference_response(self.TASK_NAME)
 
     def run(self, **kwargs: Any) -> InferenceResponse:
