@@ -130,6 +130,46 @@ class TestImageClassification:
         assert result.results[0][0].label == "cat"
         assert abs(result.results[0][0].score - 0.9) < 1e-6
 
+    def test_init_multi_device_builds_multiple_pipelines(self):
+        mock_pipeline = MagicMock(side_effect=[MagicMock(), MagicMock()])
+        full_path = f"{_MOD_BASE}.vision.image_classification.pipeline"
+        with patch(full_path, mock_pipeline):
+            TransformersImageClassificationTask("stub/model", device=[0, 1])
+
+        assert mock_pipeline.call_count == 2
+        first_call = mock_pipeline.call_args_list[0]
+        second_call = mock_pipeline.call_args_list[1]
+        assert first_call.kwargs["device"] == 0
+        assert second_call.kwargs["device"] == 1
+
+    def test_process_multi_device_preserves_input_order(self, sample_image_bytes):
+        pipe_0 = MagicMock(
+            return_value=[
+                [{"label": "img0", "score": 0.91}],
+                [{"label": "img2", "score": 0.93}],
+            ]
+        )
+        pipe_1 = MagicMock(
+            return_value=[
+                [{"label": "img1", "score": 0.92}],
+            ]
+        )
+        mock_pipeline = MagicMock(side_effect=[pipe_0, pipe_1])
+        full_path = f"{_MOD_BASE}.vision.image_classification.pipeline"
+        with patch(full_path, mock_pipeline):
+            task = TransformersImageClassificationTask("stub/model", device=[0, 1])
+
+        result = task.process(
+            ImageClassificationInput(
+                images=[sample_image_bytes, sample_image_bytes, sample_image_bytes],
+                top_k=1,
+            )
+        )
+
+        assert [img_preds[0].label for img_preds in result.results] == ["img0", "img1", "img2"]
+        assert pipe_0.call_count == 1
+        assert pipe_1.call_count == 1
+
 
 class TestObjectDetection:
     def test_process_returns_detections(self, sample_image_bytes):

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Sequence
 from typing import Any
 
 from PIL import Image
@@ -20,12 +21,26 @@ class TransformersTaskMixin:
     ----------
     model_name : str
         HuggingFace model identifier used when loading the pipeline.
-    device : str | int
-        Device string (``'cpu'``, ``'cuda'``, ``'mps'``) or device index.
+    device : str | int | Sequence[str | int]
+        Device specification. Can be a single device string/index or
+        a non-empty sequence of device strings/indexes.
     """
 
     model_name: str
-    device: str | int
+    device: str | int | Sequence[str | int]
+
+    @staticmethod
+    def _normalize_devices(device: str | int | Sequence[str | int]) -> tuple[str | int, ...]:
+        """Return a non-empty tuple of devices from a single or multi-device spec."""
+        if isinstance(device, (str, int)):
+            return (device,)
+
+        devices = tuple(device)
+        if not devices:
+            raise ValueError("device sequence cannot be empty")
+        if any(not isinstance(d, (str, int)) for d in devices):
+            raise TypeError("all device entries must be str or int")
+        return devices
 
     # ------------------------------------------------------------------
     # Image helpers
